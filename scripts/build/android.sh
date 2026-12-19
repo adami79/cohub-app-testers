@@ -13,6 +13,10 @@ q() { "$@" >>"$LOG" 2>&1; }
 fail() { echo "::error::Android build failed ($FW): see the encrypted build log"; exit 1; }
 npm_install() { [ -f package.json ] && { q npm ci || q npm install; }; return 0; }
 apk() { find "${1:-.}" -path "*build/outputs/apk/*$2*/*.apk" -not -name '*androidTest*' -not -name '*unaligned*' | head -1; }
+# Gradle's default 512 MB Metaspace runs out in R8 on large React Native apps (CoHub, 19 Dec 2026:
+# OutOfMemoryError: Metaspace in minifyReleaseWithR8, then a hang until the job timed out).
+# The hosted Linux runner has 16 GB, so give the daemon room. Overrides android/gradle.properties.
+GRADLE_MEM=(-Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=2g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8")
 
 . "$ROOT/scripts/build/args.sh"; BUILD_ARGV=()
 if [ -n "${BUILD_COMMAND:-}" ]; then
@@ -28,9 +32,9 @@ else build_args || exit 1; case "$FW" in
     OUT=$(ls build/app/outputs/flutter-apk/*debug*.apk 2>/dev/null | head -1) ;;
   expo)
     npm_install; q env CI=1 npx expo prebuild --platform android --no-install || fail
-    (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --build-cache ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
+    (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --build-cache "${GRADLE_MEM[@]}" ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
   react-native)
-    npm_install; (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --build-cache ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
+    npm_install; (cd android && q ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --build-cache "${GRADLE_MEM[@]}" ${BUILD_ARGV[@]+"${BUILD_ARGV[@]}"}) || fail; OUT=$(apk android release) ;;
   capacitor)
     # Release APKs are unsigned in a fresh Capacitor project: the debug APK is self-contained
     npm_install; q npm run build --if-present; q npx cap sync android || fail
